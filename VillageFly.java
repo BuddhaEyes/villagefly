@@ -1,16 +1,16 @@
 package villagefly;
 
+import com.sun.net.httpserver.*;
 import java.io.*;
+import java.net.InetSocketAddress;
 import java.nio.file.*;
 import java.util.*;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Gui;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
-import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.fml.common.FMLCommonHandler;
@@ -21,7 +21,7 @@ import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
 
-@Mod(modid = "villagefly", name = "VillageFly", version = "1.0", clientSideOnly = true)
+@Mod(modid = "villageflymap", name = "VillageFly", version = "1.1", clientSideOnly = true)
 public class VillageFly {
     private static final float FLY_SPEED = 0.25f; // normal is 0.05
     private final KeyBinding done = new KeyBinding("Mark village completed", Keyboard.KEY_V, "VillageFly");
@@ -30,9 +30,42 @@ public class VillageFly {
     private volatile int[] target; // {x, z}
     private volatile boolean markRequested;
     private int ticks;
+    private volatile String data = "null"; // [x, z, yaw, villageX, villageZ]
+
+    private static final String PAGE = "<!doctype html><title>VillageFly map</title>"
+        + "<body style='background:#111;color:#fff;font:20px sans-serif;text-align:center'>"
+        + "<canvas id=c width=400 height=400></canvas><p id=t>Waiting for game</p><script>"
+        + "var g=c.getContext('2d');function line(x,y,col){g.strokeStyle=col;g.lineWidth=5;"
+        + "g.beginPath();g.moveTo(200,200);g.lineTo(200+x,200+y);g.stroke()}"
+        + "setInterval(function(){fetch('/data').then(function(r){return r.json()}).then(function(d){"
+        + "g.clearRect(0,0,400,400);g.fillStyle='#fff';g.fillText('N',196,14);"
+        + "if(!d){t.textContent='Open a singleplayer world';return}"
+        + "var a=d[2]*Math.PI/180;line(-Math.sin(a)*70,Math.cos(a)*70,'#fff');"
+        + "if(d[3]===undefined){t.textContent='Searching for village';return}"
+        + "var x=d[3]-d[0],z=d[4]-d[1],n=Math.hypot(x,z)||1;line(x/n*170,z/n*170,'#3f3');"
+        + "t.textContent=Math.round(n)+' blocks to village ('+d[3]+', '+d[4]+')'})"
+        + ".catch(function(){t.textContent='Game not running'})},200)</script>";
+
+    private void startMap() {
+        try {
+            HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 8765), 0);
+            s.createContext("/", new HttpHandler() {
+                public void handle(HttpExchange x) throws IOException {
+                    boolean d = x.getRequestURI().getPath().equals("/data");
+                    byte[] b = (d ? data : PAGE).getBytes("UTF-8");
+                    x.getResponseHeaders().set("Content-Type", d ? "application/json" : "text/html; charset=utf-8");
+                    x.sendResponseHeaders(200, b.length);
+                    x.getResponseBody().write(b);
+                    x.close();
+                }
+            });
+            s.start();
+        } catch (IOException ex) { ex.printStackTrace(); }
+    }
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent e) {
+        startMap();
         ClientRegistry.registerKeyBinding(done);
         MinecraftForge.EVENT_BUS.register(this);
         FMLCommonHandler.instance().bus().register(this);
@@ -45,9 +78,12 @@ public class VillageFly {
     @SubscribeEvent
     public void client(TickEvent.ClientTickEvent e) {
         EntityPlayer p = Minecraft.getMinecraft().thePlayer;
-        if (p == null) { target = null; return; }
+        if (p == null) { target = null; data = "null"; return; }
         p.capabilities.allowFlying = true;
         p.capabilities.setFlySpeed(FLY_SPEED);
+        int[] t = target;
+        data = "[" + p.posX + "," + p.posZ + "," + p.rotationYaw
+                + (t == null ? "" : "," + t[0] + "," + t[1]) + "]";
     }
 
     @SubscribeEvent
@@ -97,28 +133,5 @@ public class VillageFly {
             }
         }
         return best;
-    }
-
-    // North-up minimap: white = facing, green = nearest village
-    @SubscribeEvent
-    public void hud(RenderGameOverlayEvent.Post e) {
-        if (e.type != RenderGameOverlayEvent.ElementType.ALL) return;
-        Minecraft mc = Minecraft.getMinecraft();
-        int cx = e.resolution.getScaledWidth() - 46, cy = 46;
-        Gui.drawRect(cx - 40, cy - 40, cx + 40, cy + 40, 0x90000000);
-        mc.fontRendererObj.drawString("N", cx - 3, cy - 38, 0xFFFFFF);
-        double yaw = Math.toRadians(mc.thePlayer.rotationYaw);
-        for (int i = 0; i <= 14; i += 2) dot(cx - Math.sin(yaw) * i, cy + Math.cos(yaw) * i, 0xFFFFFFFF);
-        int[] t = target;
-        if (t == null) return;
-        double dx = t[0] - mc.thePlayer.posX, dz = t[1] - mc.thePlayer.posZ;
-        double dist = Math.sqrt(dx * dx + dz * dz);
-        double len = Math.min(32, dist / 8);
-        if (dist > 0) dot(cx + dx / dist * len, cy + dz / dist * len, 0xFF00FF00);
-        mc.fontRendererObj.drawStringWithShadow((int) dist + "m", cx - 12, cy + 44, 0x55FF55);
-    }
-
-    private void dot(double x, double y, int color) {
-        Gui.drawRect((int) x - 1, (int) y - 1, (int) x + 2, (int) y + 2, color);
     }
 }
