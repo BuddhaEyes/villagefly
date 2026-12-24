@@ -8,13 +8,21 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.entity.passive.EntityVillager;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.init.Items;
+import net.minecraft.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.WeightedRandomChestContent;
+import net.minecraft.village.MerchantRecipe;
+import net.minecraft.village.MerchantRecipeList;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldSettings;
 import net.minecraft.world.biome.BiomeGenBase;
+import net.minecraftforge.common.ChestGenHooks;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.entity.player.EntityInteractEvent;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.fml.common.FMLCommonHandler;
 import net.minecraftforge.fml.common.Mod;
@@ -24,7 +32,7 @@ import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
 
-@Mod(modid = "villageflymap", name = "VillageFly", version = "1.2", clientSideOnly = true)
+@Mod(modid = "villageflymap", name = "VillageFly", version = "1.3", clientSideOnly = true)
 public class VillageFly {
     private static final float FLY_SPEED = 0.25f; // normal is 0.05
     private final KeyBinding done = new KeyBinding("Mark village completed", Keyboard.KEY_V, "VillageFly");
@@ -77,6 +85,12 @@ public class VillageFly {
         ClientRegistry.registerKeyBinding(fly);
         MinecraftForge.EVENT_BUS.register(this);
         FMLCommonHandler.instance().bus().register(this);
+        ChestGenHooks.addItem(ChestGenHooks.VILLAGE_BLACKSMITH,
+            new WeightedRandomChestContent(new ItemStack(Items.diamond), 1, 3, 60));
+        ChestGenHooks.addItem(ChestGenHooks.VILLAGE_BLACKSMITH,
+            new WeightedRandomChestContent(new ItemStack(Items.emerald), 1, 4, 50));
+        ChestGenHooks.addItem(ChestGenHooks.VILLAGE_BLACKSMITH,
+            new WeightedRandomChestContent(new ItemStack(Items.gold_ingot), 2, 6, 40));
         try {
             if (save.exists()) completed.addAll(Files.readAllLines(save.toPath(), java.nio.charset.Charset.forName("UTF-8")));
         } catch (IOException ex) { ex.printStackTrace(); }
@@ -96,6 +110,19 @@ public class VillageFly {
         if (done.isPressed()) markRequested = true;
         if (fly.isPressed() && Minecraft.getMinecraft().isSingleplayer()
             && Minecraft.getMinecraft().thePlayer != null) flightToggles.incrementAndGet();
+    }
+
+    @SubscribeEvent
+    public void trade(EntityInteractEvent event) {
+        if (event.entityPlayer.worldObj.isRemote || !Minecraft.getMinecraft().isSingleplayer()
+                || !(event.target instanceof EntityVillager)) return;
+        EntityVillager villager = (EntityVillager) event.target;
+        if (villager.getProfession() != 2 || villager.isChild()) return;
+        MerchantRecipeList recipes = villager.getRecipes(event.entityPlayer);
+        for (MerchantRecipe recipe : recipes) {
+            if (recipe.getItemToSell().getItem() == Items.ender_eye) return;
+        }
+        recipes.add(new MerchantRecipe(new ItemStack(Items.emerald, 9), new ItemStack(Items.ender_eye)));
     }
 
     // Runs on the singleplayer server thread
