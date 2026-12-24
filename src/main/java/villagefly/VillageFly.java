@@ -5,11 +5,14 @@ import java.io.*;
 import java.net.InetSocketAddress;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.World;
+import net.minecraft.world.WorldSettings;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
@@ -21,10 +24,14 @@ import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
 
-@Mod(modid = "villageflymap", name = "VillageFly", version = "1.1", clientSideOnly = true)
+@Mod(modid = "villageflymap", name = "VillageFly", version = "1.2", clientSideOnly = true)
 public class VillageFly {
     private static final float FLY_SPEED = 0.25f; // normal is 0.05
     private final KeyBinding done = new KeyBinding("Mark village completed", Keyboard.KEY_V, "VillageFly");
+    private final KeyBinding fly = new KeyBinding("Toggle flight", Keyboard.KEY_B, "VillageFly");
+    private final AtomicInteger flightToggles = new AtomicInteger();
+    private boolean flightEnabled;
+    private World flightWorld;
     private final Set<String> completed = new HashSet<String>();
     private final File save = new File("villagefly_completed.txt");
     private volatile int[] target; // {x, z}
@@ -67,6 +74,7 @@ public class VillageFly {
     public void init(FMLInitializationEvent e) {
         startMap();
         ClientRegistry.registerKeyBinding(done);
+        ClientRegistry.registerKeyBinding(fly);
         MinecraftForge.EVENT_BUS.register(this);
         FMLCommonHandler.instance().bus().register(this);
         try {
@@ -74,13 +82,10 @@ public class VillageFly {
         } catch (IOException ex) { ex.printStackTrace(); }
     }
 
-    // Double-tap space now toggles flight, as in creative
     @SubscribeEvent
     public void client(TickEvent.ClientTickEvent e) {
         EntityPlayer p = Minecraft.getMinecraft().thePlayer;
         if (p == null) { target = null; data = "null"; return; }
-        p.capabilities.allowFlying = true;
-        p.capabilities.setFlySpeed(FLY_SPEED);
         int[] t = target;
         data = "[" + p.posX + "," + p.posZ + "," + p.rotationYaw
                 + (t == null ? "" : "," + t[0] + "," + t[1]) + "]";
@@ -89,13 +94,36 @@ public class VillageFly {
     @SubscribeEvent
     public void key(InputEvent.KeyInputEvent e) {
         if (done.isPressed()) markRequested = true;
+        if (fly.isPressed() && Minecraft.getMinecraft().isSingleplayer()
+            && Minecraft.getMinecraft().thePlayer != null) flightToggles.incrementAndGet();
     }
 
     // Runs on the singleplayer server thread
     @SubscribeEvent
     public void server(TickEvent.PlayerTickEvent e) {
         if (e.player.worldObj.isRemote || e.phase != TickEvent.Phase.END) return;
-        e.player.capabilities.allowFlying = true;
+        EntityPlayer localPlayer = Minecraft.getMinecraft().thePlayer;
+        if (localPlayer == null || !e.player.getUniqueID().equals(localPlayer.getUniqueID())
+                || !(e.player instanceof EntityPlayerMP)) return;
+        EntityPlayerMP player = (EntityPlayerMP) e.player;
+        if (flightWorld != player.worldObj) {
+            flightWorld = player.worldObj;
+            flightEnabled = false;
+            flightToggles.set(0);
+        }
+        if (player.theItemInWorldManager.getGameType() == WorldSettings.GameType.SURVIVAL) {
+            if ((flightToggles.getAndSet(0) & 1) != 0) flightEnabled = !flightEnabled;
+            if (player.capabilities.allowFlying != flightEnabled
+                    || player.capabilities.isFlying != flightEnabled) {
+                player.capabilities.allowFlying = flightEnabled;
+                player.capabilities.isFlying = flightEnabled;
+                player.capabilities.setFlySpeed(flightEnabled ? FLY_SPEED : 0.05f);
+                player.sendPlayerAbilities();
+            }
+        } else {
+            flightEnabled = false;
+            flightToggles.set(0);
+        }
         if (e.player.dimension != 0) { target = null; return; }
         World w = MinecraftServer.getServer().worldServerForDimension(0);
         if (markRequested && target != null) {
